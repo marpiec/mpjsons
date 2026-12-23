@@ -18,6 +18,33 @@ class ExtraTypesSpec extends AnyFlatSpec {
 
   val mpjsons = new MPJsons
 
+  "Serializer" must "preserve integer precision at the signed Long boundaries and respect exact limits" in {
+    val values = Array(BigInt(Long.MinValue) - 1, BigInt(Long.MinValue), BigInt(-1), BigInt(0),
+      BigInt(Long.MaxValue), BigInt(Long.MaxValue) + 1, BigInt(10000000000L))
+    val expected = values.mkString("[", ",", "]")
+    val javaValues = values.map(_.bigInteger)
+    mpjsons.serialize(values) mustBe expected
+    mpjsons.serialize(javaValues) mustBe expected
+    val bytes = expected.getBytes(java.nio.charset.StandardCharsets.UTF_8)
+    mpjsons.serializeToBytes(values, bytes.length) mustBe bytes
+    mpjsons.serializeToBytes(javaValues, bytes.length) mustBe bytes
+    intercept[JsonTooLargeException] { mpjsons.serializeToBytes(values, bytes.length - 1) }
+  }
+
+  "Serializer" must "stream long text in chunks and preserve Unicode" in {
+    val writer = mpjsons.buildStaticSerializer[String]
+    val sink = new java.io.ByteArrayOutputStream {
+      override def write(b: Array[Byte], offset: Int, length: Int): Unit = {
+        assert(length <= 64)
+        super.write(b, offset, length)
+      }
+    }
+    val value = ("abcdef" * 1000) + "\n" + ("\u0105\ud83d\ude00" * 1000)
+    val expected = writer.serialize(value).getBytes(java.nio.charset.StandardCharsets.UTF_8)
+    writer.serializeToStream(value, sink, expected.length, 64)
+    sink.toByteArray mustBe expected
+  }
+
   "Serializer" must "write BigDecimal and BigInt as exact JSON numbers" in {
     val money = Money(BigDecimal("12345678901234567890.123456789"), BigInt("98765432109876543210"),
       new java.math.BigDecimal("0.10"), new java.math.BigInteger("-7"))

@@ -21,11 +21,21 @@ object BigDecimalSerializer extends JsonTypeSerializer[Any] with Utf8Writer[Any]
 
 object BigIntSerializer extends JsonTypeSerializer[Any] with Utf8Writer[Any] {
   override def serialize(obj: Any, jsonBuilder: StringBuilder): Unit = {
-    jsonBuilder.append(obj.toString)
+    obj match {
+      case n: BigInt if n.isValidLong => jsonBuilder.underlying.append(n.longValue)
+      case n: java.math.BigInteger if n.getClass == classOf[java.math.BigInteger] && n.bitLength < 64 =>
+        jsonBuilder.underlying.append(n.longValue)
+      case _ => jsonBuilder.append(obj.toString)
+    }
   }
 
   override def writeUtf8(obj: Any, out: Utf8Output): Unit = {
-    out.writeText(obj.toString)
+    obj match {
+      case n: BigInt if n.isValidLong => out.writeLong(n.longValue)
+      case n: java.math.BigInteger if n.getClass == classOf[java.math.BigInteger] && n.bitLength < 64 =>
+        out.writeLong(n.longValue)
+      case _ => out.writeText(obj.toString)
+    }
   }
 
   override private[mpjsons] def writesUtf8Itself: Boolean = true

@@ -17,9 +17,8 @@ import scala.annotation.nowarn
  *
  * With a `sink` (serializeToStream) the buffer does not grow past `chunkSize` (MPJsonsConfig.streamChunkBytes): when
  * full, what it holds is written to the sink and the buffer is reused, so memory stays bounded however large the output is. This happens only
- * where the buffer would otherwise grow, so the writing methods are the same with and without a sink. A single write
- * larger than the free space (a long string) still gets room for all of it, so the buffer can grow to the size of the
- * longest string. Bytes that an `@omitEmpty` field may still take back (see `holdBack`) stay in the buffer until they
+ * where the buffer would otherwise grow, so the writing methods are the same with and without a sink.
+ * Long string values are streamed in chunks. Bytes that an `@omitEmpty` field may still take back (see `holdBack`) stay in the buffer until they
  * cannot be taken back any more.
  */
 final class Utf8Output(initialCapacity: Int, maxBytes: Int, sink: java.io.OutputStream, chunkSize: Int) {
@@ -87,6 +86,9 @@ final class Utf8Output(initialCapacity: Int, maxBytes: Int, sink: java.io.Output
   }
 
   def toByteArray: Array[Byte] = Arrays.copyOf(buf, count)
+
+  /** Only for a finished, single-use output whose buffer never escapes before this call. */
+  private[mpjsons] def takeBytes(): Array[Byte] = if (count == buf.length) buf else toByteArray
 
   /** The output without copying it: wraps this output's buffer (which may be larger than the output). */
   def toByteBuffer: java.nio.ByteBuffer = java.nio.ByteBuffer.wrap(buf, 0, count)
@@ -176,10 +178,14 @@ final class Utf8Output(initialCapacity: Int, maxBytes: Int, sink: java.io.Output
   /** `text(from until to)`, which must be ASCII: copied in bulk. */
   @nowarn("cat=deprecation")
   def writeAscii(text: String, from: Int, to: Int): Unit = {
-    val length = to - from
-    ensure(length)
-    text.getBytes(from, to, buf, count)
-    count += length
+    var start = from
+    while (start < to) {
+      val length = if (sink == null) to - start else Math.min(Math.max(1, chunkSize), to - start)
+      ensure(length)
+      text.getBytes(start, start + length, buf, count)
+      count += length
+      start += length
+    }
   }
 
   /** Any text. */
@@ -187,13 +193,13 @@ final class Utf8Output(initialCapacity: Int, maxBytes: Int, sink: java.io.Output
 
   /** `text(from until to)`, any characters. */
   def writeText(text: String, from: Int, to: Int): Unit = {
-    ensure(to - from)
+    if (sink == null) ensure(to - from)
     var index = from
     while (index < to) {
       val c = text.charAt(index)
       if (c < 0x80) {
         if (count == buf.length) {
-          grow(to - index)
+          grow(if (sink == null) to - index else 1)
         }
         buf(count) = c.toByte
         count += 1
@@ -283,14 +289,14 @@ final class Utf8Output(initialCapacity: Int, maxBytes: Int, sink: java.io.Output
     if (value == Int.MinValue) {
       writeAscii("-2147483648")
     } else {
-      ensure(11)
-      var q = value
-      if (q < 0) {
+      var q = Math.abs(value)
+      val digits = Utf8Output.digitCount(q)
+      ensure(if (value < 0) digits + 1 else digits)
+      if (value < 0) {
         buf(count) = '-'
         count += 1
-        q = -q
       }
-      val end = count + Utf8Output.digitCount(q)
+      val end = count + digits
       var pos = end
       while (q >= 100) {
         val r = q % 100
@@ -318,14 +324,14 @@ final class Utf8Output(initialCapacity: Int, maxBytes: Int, sink: java.io.Output
     } else if (value >= Int.MinValue && value <= Int.MaxValue) {
       writeInt(value.toInt)
     } else {
-      ensure(20)
-      var q = value
-      if (q < 0) {
+      var q = Math.abs(value)
+      val digits = Utf8Output.digitCount(q)
+      ensure(if (value < 0) digits + 1 else digits)
+      if (value < 0) {
         buf(count) = '-'
         count += 1
-        q = -q
       }
-      val end = count + Utf8Output.digitCount(q)
+      val end = count + digits
       var pos = end
       while (q >= 100) {
         val r = (q % 100).toInt

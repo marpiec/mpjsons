@@ -72,6 +72,12 @@ private[mpjsons] final class OutputSizeHint {
 
   @volatile private var byteLength: Int = 64
 
+  // Only predict an exact array size after two equal outputs. Variable lengths benefit from spare capacity.
+  @volatile private var stable = false
+
+  def newByteArrayOutput(maxBytes: Int): Utf8Output =
+    if (stable) new Utf8Output(Math.min(byteLength, maxBytes), maxBytes) else newUtf8Output(maxBytes)
+
   def newUtf8Output(maxBytes: Int): Utf8Output = new Utf8Output(Math.min(byteLength + 32, maxBytes), maxBytes)
 
   /** Output that writes to `stream` in chunks of about `chunkSize` bytes. */
@@ -81,6 +87,7 @@ private[mpjsons] final class OutputSizeHint {
   }
 
   def update(out: Utf8Output): Unit = {
+    stable = byteLength == out.size
     byteLength = out.size
   }
 }
@@ -135,7 +142,7 @@ class StaticSerializer[T](private val innerSerializer: JsonTypeSerializer[T], co
     if (obj == null) {
       serialize(obj, maxBytes).getBytes(StandardCharsets.UTF_8)
     } else {
-      writeUtf8(obj, sizeHint.newUtf8Output(maxBytes), maxBytes).toByteArray
+      writeUtf8(obj, sizeHint.newByteArrayOutput(maxBytes), maxBytes).takeBytes()
     }
   }
 
@@ -428,7 +435,7 @@ class MPJsons(val config: MPJsonsConfig) {
       serialize(obj, tpe, maxBytes).getBytes(StandardCharsets.UTF_8)
     } else {
       val hint = outputSizeHint(tpe)
-      writeUtf8(obj, tpe, hint, hint.newUtf8Output(maxBytes), maxBytes).toByteArray
+      writeUtf8(obj, tpe, hint, hint.newByteArrayOutput(maxBytes), maxBytes).takeBytes()
     }
   }
 

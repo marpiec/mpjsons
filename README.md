@@ -583,7 +583,7 @@ complete(HttpEntity.Strict(ContentTypes.`application/json`, ByteString.fromArray
 
 `complete(json: String)` would be sent as `text/plain`, and `HttpEntity(contentType, bytes)` copies the array.
 
-`serializeToByteBuffer` returns the same bytes without the final copy that `serializeToBytes` makes: a `ByteBuffer`
+`serializeToByteBuffer` returns the same bytes without copying any spare capacity: a `ByteBuffer`
 wrapping the array they were written into (usually larger than the output; `remaining` is the output's length):
 
 ```scala
@@ -602,7 +602,7 @@ response, and the response is sent chunked, without `Content-Length`.
 
 `serializeToStream` writes the same bytes to an `OutputStream` while they are produced, in chunks of
 32 KiB, so a large response does not have to be held in memory: memory use stays at about one chunk,
-or the longest single string value (or one custom converter's output) when that is larger. It
+including for long string values. Custom converters may need more space. It
 flushes the stream at the end and does not close it. Writing to the stream blocks, so run it on a
 thread that may block.
 

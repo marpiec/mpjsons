@@ -64,10 +64,13 @@ private[mpjsons] final class OutputSizeHint {
 
   // Margin: StringBuilder.append(double) reserves 24 chars up front (JDK 19+), so a trailing number must not overflow.
   // Never larger than the output may become.
-  def newBuilder(maxBytes: Int): StringBuilder = new StringBuilder(Math.min(length + 32, maxBytes))
+  def newBuilder(maxBytes: Int): StringBuilder = new StringBuilder(builderCapacity(maxBytes))
+
+  private def builderCapacity(maxBytes: Int): Int = Math.min(length + 32, maxBytes)
 
   def update(builder: StringBuilder): Unit = {
-    length = builder.length
+    // Written only when it changes: the hint is shared between threads
+    if (length != builder.length) length = builder.length
   }
 
   // Check out the buffer before calling converters: a nested serialize must get its own builder.
@@ -75,16 +78,19 @@ private[mpjsons] final class OutputSizeHint {
     val path = BeanSerializer.currentPath.get()
     val cached = path.textBuffer
     path.textBuffer = null
-    val builder = if (cached == null) newBuilder(maxBytes) else cached
+    // A builder kept from smaller outputs would have to grow in several steps: allocate the expected size instead
+    val builder = if (cached == null || cached.capacity < builderCapacity(maxBytes)) newBuilder(maxBytes) else cached
     OutputLimit.within(maxBytes, what) {
       serializer.serialize(obj, builder)
       builder.length
     }
-    if (cached == null || builder.capacity > OutputLimit.MaxCachedCapacity) update(builder)
+    update(builder)
     val result = builder.toString()
     if (builder.capacity <= OutputLimit.MaxCachedCapacity) {
       builder.setLength(0)
       path.textBuffer = builder
+    } else if (builder ne cached) {
+      path.textBuffer = cached // unused and still empty: keep it for the next small output
     }
     result
   }
@@ -94,9 +100,13 @@ private[mpjsons] final class OutputSizeHint {
   // Only predict an exact array size after two equal outputs. Variable lengths benefit from spare capacity.
   @volatile private var stable = false
 
+  // Set when an exactly sized array was too small for an output of the predicted size: the serializer needs room for
+  // bytes that it takes back (an empty @omitEmpty value), so exact arrays would be outgrown on every call.
+  @volatile private var needsSpareCapacity = false
+
   def newByteArrayOutput(maxBytes: Int): Utf8Output = {
     // For small records copying the result is cheap and avoids reallocating on a bad prediction.
-    val exact = byteLength >= 1024 && stable
+    val exact = byteLength >= 1024 && stable && !needsSpareCapacity
     val capacity = if (exact) byteLength else byteLength + 32
     Utf8Output.forArray(Math.min(capacity, maxBytes), maxBytes, exact)
   }
@@ -110,6 +120,7 @@ private[mpjsons] final class OutputSizeHint {
   }
 
   def update(out: Utf8Output): Unit = {
+    if (out.outgrewExactArray) needsSpareCapacity = true
     if (byteLength != out.size) {
       stable = false
       byteLength = out.size

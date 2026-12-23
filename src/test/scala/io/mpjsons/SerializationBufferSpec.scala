@@ -4,7 +4,24 @@ import java.nio.charset.StandardCharsets.UTF_8
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.must.Matchers
 
+object SerializationBufferSpec {
+  case class Tagged(text: String, @omitEmpty tags: Array[String])
+  case class Text(text: String)
+}
+
 class SerializationBufferSpec extends AnyFlatSpec with Matchers {
+  import SerializationBufferSpec._
+
+  /** Bytes allocated on this thread by one `call`, averaged after a few calls that settle the size hints. */
+  private def allocated(call: => Any): Long = {
+    val threads = java.lang.management.ManagementFactory.getThreadMXBean.asInstanceOf[com.sun.management.ThreadMXBean]
+    val calls = 20
+    for (_ <- 1 to calls) call
+    val before = threads.getThreadAllocatedBytes(Thread.currentThread.threadId)
+    for (_ <- 1 to calls) call
+    (threads.getThreadAllocatedBytes(Thread.currentThread.threadId) - before) / calls
+  }
+
   "Serialization buffers" must "keep results independent across varying sizes, failures and exact fits" in {
     val writer = new MPJsons().buildStaticSerializer[FieldReadersSpec.PrivateBean]
     val bean = new FieldReadersSpec.PrivateBean
@@ -43,5 +60,37 @@ class SerializationBufferSpec extends AnyFlatSpec with Matchers {
       converter.serialize(value) mustBe expected
       converter.serializeToBytes(value) mustBe expected.getBytes(UTF_8)
     }
+  }
+
+  it must "not regrow an exactly sized array for a trailing @omitEmpty field that is taken back" in {
+    for (length <- List(100000, 400000)) { // below and above the size that is kept per thread
+      val writer = new MPJsons().buildStaticSerializer[Tagged]
+      val value = Tagged("x" * length, Array.empty[String])
+      val expected = writer.serializeToStringBuilder(value).toString.getBytes(UTF_8)
+      for (_ <- 1 to 5) writer.serializeToBytes(value) mustBe expected
+      withClue(s"$length characters: ") {
+        allocated(writer.serializeToBytes(value)) must be < (expected.length * 2.2).toLong
+      }
+    }
+  }
+
+  it must "size the buffer for a large output although a small one was written just before" in {
+    val json = new MPJsons()
+    val small = json.buildStaticSerializer[Text]
+    val large = json.buildStaticSerializer[Text]
+    // two sizes, so that the array size is never predicted exactly
+    val texts = Array(Text("x" * 500000), Text("x" * 500001))
+    var index = 0
+    def next(): Text = {
+      index ^= 1
+      texts(index)
+    }
+    val limit = (500000 * 2.2).toLong // the buffer and the result
+    allocated { small.serialize(Text("a")); large.serialize(next()) } must be < limit
+    allocated { small.serializeToBytes(Text("a")); large.serializeToBytes(next()) } must be < limit
+    large.serialize(texts(0)) mustBe "{\"text\":\"" + texts(0).text + "\"}"
+    small.serialize(Text("a")) mustBe """{"text":"a"}"""
+    new String(large.serializeToBytes(texts(1)), UTF_8) mustBe "{\"text\":\"" + texts(1).text + "\"}"
+    new String(small.serializeToBytes(Text("a")), UTF_8) mustBe """{"text":"a"}"""
   }
 }

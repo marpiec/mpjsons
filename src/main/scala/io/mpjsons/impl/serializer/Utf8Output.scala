@@ -31,6 +31,8 @@ final class Utf8Output(initialCapacity: Int, private val maxBytes: Int, sink: ja
   private var count: Int = 0
   /** Bytes already written to the sink; `buf(0)` is byte number `flushed` of the output. */
   private var flushed: Int = 0
+  /** Length of the array when it was allocated for an output of exactly that size, otherwise 0 (see forArray). */
+  private var exactLength: Int = 0
 
   // Values of @omitEmpty fields being written: where each field starts (its prefix) and where its value starts
   private var holdStarts: Array[Int] = _
@@ -94,12 +96,15 @@ final class Utf8Output(initialCapacity: Int, private val maxBytes: Int, sink: ja
       buf = null // ownership passes to the caller
       exact
     } else toByteArray
-    if (bridgeBuilder == null && (buf == null || buf.length <= OutputLimit.MaxCachedCapacity)) {
+    if (bridgeBuilder == null && buf != null && buf.length <= OutputLimit.MaxCachedCapacity) {
       count = 0
       BeanSerializer.currentPath.get().byteOutput = this
     }
     result
   }
+
+  /** The output has exactly the predicted size, yet its array had to grow for bytes that were taken back. */
+  private[mpjsons] def outgrewExactArray: Boolean = exactLength != 0 && count == exactLength && buf.length > exactLength
 
   /** The output without copying it: wraps this output's buffer (which may be larger than the output). */
   def toByteBuffer: java.nio.ByteBuffer = java.nio.ByteBuffer.wrap(buf, 0, count)
@@ -186,13 +191,20 @@ final class Utf8Output(initialCapacity: Int, private val maxBytes: Int, sink: ja
     count += length
   }
 
-  /** `text(from until to)`, which must be ASCII: copied in bulk. */
+  /** `text(from until to)`, which must be ASCII: copied in bulk. With a sink, every chunk is filled before it is written. */
   @nowarn("cat=deprecation")
   def writeAscii(text: String, from: Int, to: Int): Unit = {
     var start = from
     while (start < to) {
-      val length = if (sink == null) to - start else Math.min(Math.max(1, chunkSize), to - start)
-      ensure(length)
+      var length = to - start
+      if (sink == null) {
+        ensure(length)
+      } else {
+        if (count == buf.length) {
+          grow(Math.min(length, Math.max(1, chunkSize - count))) // up to the chunk size, then to the sink
+        }
+        length = Math.min(length, buf.length - count)
+      }
       text.getBytes(start, start + length, buf, count)
       count += length
       start += length
@@ -425,15 +437,27 @@ final class Utf8Output(initialCapacity: Int, private val maxBytes: Int, sink: ja
 
 object Utf8Output {
 
+  /**
+   * Output for an array of about `capacity` bytes, or of exactly `capacity` bytes when `exact` (then the array itself
+   * becomes the result). The output kept by this thread is used only when its size will do: an exact array is given
+   * away and one above MaxCachedCapacity is not kept, so for these the kept one stays for the next small output.
+   */
   private[mpjsons] def forArray(capacity: Int, maxBytes: Int, exact: Boolean): Utf8Output = {
     val path = BeanSerializer.currentPath.get()
-    val out = path.byteOutput
-    if (out == null || out.maxBytes != maxBytes) new Utf8Output(capacity, maxBytes)
-    else {
-      path.byteOutput = null
-      if (out.buf == null || (exact && out.buf.length != capacity))
-        out.buf = new Array[Byte](Math.max(capacity, 16))
+    val cached = path.byteOutput
+    if (exact) {
+      val out = new Utf8Output(capacity, maxBytes)
+      out.exactLength = capacity
       out
+    } else if (cached == null || cached.maxBytes != maxBytes || capacity > OutputLimit.MaxCachedCapacity) {
+      new Utf8Output(capacity, maxBytes)
+    } else {
+      path.byteOutput = null
+      cached.exactLength = 0
+      if (cached.buf.length < capacity) {
+        cached.buf = new Array[Byte](capacity)
+      }
+      cached
     }
   }
 

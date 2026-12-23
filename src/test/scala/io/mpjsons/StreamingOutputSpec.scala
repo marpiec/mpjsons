@@ -97,6 +97,17 @@ class StreamingOutputSpec extends AnyFlatSpec {
     streamed(entries, tiny).bytes.toByteArray mustBe tiny.serializeToBytes(entries)
   }
 
+  it must "fill every chunk when long strings are split" in {
+    for (text <- List("x" * 40000, "ż" * 20000, "x" * 20000)) {
+      val lines = List.fill(50)(Line(1, text, 2.5, Nil, Map.empty))
+      val expected = m.serializeToBytes(lines)
+      val stream = streamed(lines)
+      stream.bytes.toByteArray mustBe expected
+      stream.largestWrite must be <= 64 * 1024
+      stream.writes must be <= expected.length / (32 * 1024) + 2
+    }
+  }
+
   it must "take the chunk size per call in every variant" in {
     val expected = m.serializeToBytes(document)
     val limit = MPJsonsConfig().maxOutputBytes

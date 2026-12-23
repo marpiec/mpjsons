@@ -1,6 +1,6 @@
 package io.mpjsons
 
-import io.mpjsons.impl.serializer.{OutputLimit, Utf8Output, Utf8Writer}
+import io.mpjsons.impl.serializer.{BeanSerializer, OutputLimit, Utf8Output, Utf8Writer}
 import io.mpjsons.impl.special.TypeNames
 import io.mpjsons.impl.special.TypedConverter.{TypedDeserializer, TypedSerializer}
 import io.mpjsons.impl.util.{Context, NullValues, TypesUtil}
@@ -70,13 +70,36 @@ private[mpjsons] final class OutputSizeHint {
     length = builder.length
   }
 
+  // Check out the buffer before calling converters: a nested serialize must get its own builder.
+  def render[T](obj: T, serializer: JsonTypeSerializer[T], maxBytes: Int, what: Any): String = {
+    val path = BeanSerializer.currentPath.get()
+    val cached = path.textBuffer
+    path.textBuffer = null
+    val builder = if (cached == null) newBuilder(maxBytes) else cached
+    OutputLimit.within(maxBytes, what) {
+      serializer.serialize(obj, builder)
+      builder.length
+    }
+    if (cached == null || builder.capacity > OutputLimit.MaxCachedCapacity) update(builder)
+    val result = builder.toString()
+    if (builder.capacity <= OutputLimit.MaxCachedCapacity) {
+      builder.setLength(0)
+      path.textBuffer = builder
+    }
+    result
+  }
+
   @volatile private var byteLength: Int = 64
 
   // Only predict an exact array size after two equal outputs. Variable lengths benefit from spare capacity.
   @volatile private var stable = false
 
-  def newByteArrayOutput(maxBytes: Int): Utf8Output =
-    if (stable) new Utf8Output(Math.min(byteLength, maxBytes), maxBytes) else newUtf8Output(maxBytes)
+  def newByteArrayOutput(maxBytes: Int): Utf8Output = {
+    // For small records copying the result is cheap and avoids reallocating on a bad prediction.
+    val exact = byteLength >= 1024 && stable
+    val capacity = if (exact) byteLength else byteLength + 32
+    Utf8Output.forArray(Math.min(capacity, maxBytes), maxBytes, exact)
+  }
 
   def newUtf8Output(maxBytes: Int): Utf8Output = new Utf8Output(Math.min(byteLength + 32, maxBytes), maxBytes)
 
@@ -87,8 +110,10 @@ private[mpjsons] final class OutputSizeHint {
   }
 
   def update(out: Utf8Output): Unit = {
-    stable = byteLength == out.size
-    byteLength = out.size
+    if (byteLength != out.size) {
+      stable = false
+      byteLength = out.size
+    } else if (!stable) stable = true
   }
 }
 
@@ -108,7 +133,8 @@ class StaticSerializer[T](private val innerSerializer: JsonTypeSerializer[T], co
 
   /** `serialize(obj)` allowing at most `maxBytes` bytes instead of `MPJsonsConfig.maxOutputBytes`. */
   def serialize(obj: T, maxBytes: Int): String = {
-    serializeToStringBuilder(obj, maxBytes).toString()
+    if (obj == null || getClass != classOf[StaticSerializer[_]]) serializeToStringBuilder(obj, maxBytes).toString()
+    else sizeHint.render(obj, innerSerializer, maxBytes, obj.getClass.getName)
   }
 
   /**
@@ -382,13 +408,7 @@ class MPJsons(val config: MPJsonsConfig) {
       "null"
     } else {
       val hint = outputSizeHint(tpe)
-      val json = hint.newBuilder(maxBytes)
-      OutputLimit.within(maxBytes, tpe) {
-        serializerFactory.getSerializer(tpe, rootContext).serialize(obj, json)
-        json.length
-      }
-      hint.update(json)
-      json.toString()
+      hint.render(obj, serializerFactory.getSerializer[T](tpe, rootContext), maxBytes, tpe)
     }
   }
 

@@ -18,6 +18,9 @@ private[mpjsons] object OutputLimit {
   /** Strings at least this long are checked before they are appended. */
   final val LongString = 65536
 
+  /** Maximum retained capacity per thread, in characters or bytes. */
+  final val MaxCachedCapacity = 256 * 1024
+
   /** The limit of the serialize call running on this thread; Int.MaxValue outside one. */
   def maxBytes: Int = BeanSerializer.currentPath.get().maxBytes
 

@@ -561,6 +561,10 @@ val back = des.deserialize(json)
 `StaticSerializer` also exposes `serializeToStringBuilder(obj): StringBuilder`, which
 avoids the char-array copy of `.toString()` when a `StringBuilder` can be consumed directly.
 
+To reduce allocation, each calling thread can retain one temporary builder of up to 262,144 characters
+and one UTF-8 buffer of up to 256 KiB across serializer instances. Returned builders, byte arrays and
+byte buffers belong to the caller. Custom converters should only use the supplied builder during the call.
+
 ### Byte output
 
 When the JSON goes to an HTTP response, a file or another byte sink, `serializeToBytes` writes

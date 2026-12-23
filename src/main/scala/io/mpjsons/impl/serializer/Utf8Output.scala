@@ -7,7 +7,7 @@ import io.mpjsons.JsonTypeSerializer
 import scala.annotation.nowarn
 
 /**
- * Growable UTF-8 output used by `serializeToBytes`. One instance per call; not thread-safe.
+ * Growable UTF-8 output used by `serializeToBytes`. Thread-confined; only completed array outputs are reused.
  *
  * Text is encoded the way `String.getBytes(UTF_8)` encodes a whole document: a surrogate pair becomes one 4-byte
  * sequence and an unpaired surrogate becomes '?'. Text is only ever passed in pieces that are delimited by ASCII
@@ -21,7 +21,7 @@ import scala.annotation.nowarn
  * Long string values are streamed in chunks. Bytes that an `@omitEmpty` field may still take back (see `holdBack`) stay in the buffer until they
  * cannot be taken back any more.
  */
-final class Utf8Output(initialCapacity: Int, maxBytes: Int, sink: java.io.OutputStream, chunkSize: Int) {
+final class Utf8Output(initialCapacity: Int, private val maxBytes: Int, sink: java.io.OutputStream, chunkSize: Int) {
 
   def this(initialCapacity: Int, maxBytes: Int) = this(initialCapacity, maxBytes, null, 0)
 
@@ -88,7 +88,18 @@ final class Utf8Output(initialCapacity: Int, maxBytes: Int, sink: java.io.Output
   def toByteArray: Array[Byte] = Arrays.copyOf(buf, count)
 
   /** Only for a finished, single-use output whose buffer never escapes before this call. */
-  private[mpjsons] def takeBytes(): Array[Byte] = if (count == buf.length) buf else toByteArray
+  private[mpjsons] def takeBytes(): Array[Byte] = {
+    val result = if (count == buf.length) {
+      val exact = buf
+      buf = null // ownership passes to the caller
+      exact
+    } else toByteArray
+    if (bridgeBuilder == null && (buf == null || buf.length <= OutputLimit.MaxCachedCapacity)) {
+      count = 0
+      BeanSerializer.currentPath.get().byteOutput = this
+    }
+    result
+  }
 
   /** The output without copying it: wraps this output's buffer (which may be larger than the output). */
   def toByteBuffer: java.nio.ByteBuffer = java.nio.ByteBuffer.wrap(buf, 0, count)
@@ -413,6 +424,18 @@ final class Utf8Output(initialCapacity: Int, maxBytes: Int, sink: java.io.Output
 }
 
 object Utf8Output {
+
+  private[mpjsons] def forArray(capacity: Int, maxBytes: Int, exact: Boolean): Utf8Output = {
+    val path = BeanSerializer.currentPath.get()
+    val out = path.byteOutput
+    if (out == null || out.maxBytes != maxBytes) new Utf8Output(capacity, maxBytes)
+    else {
+      path.byteOutput = null
+      if (out.buf == null || (exact && out.buf.length != capacity))
+        out.buf = new Array[Byte](Math.max(capacity, 16))
+      out
+    }
+  }
 
   /** Largest array the JVM reliably allocates. */
   private final val MaxLength = Int.MaxValue - 8

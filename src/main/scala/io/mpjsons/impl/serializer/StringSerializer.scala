@@ -61,7 +61,9 @@ class StringSerializerImpl(escapeSlash: Boolean) extends JsonTypeSerializer[Any]
       }
       index += 1
     }
-    if (length > runStart) {
+    if (runStart == 0) {
+      builder.append(string)
+    } else if (length > runStart) {
       builder.append(string, runStart, length)
     }
 

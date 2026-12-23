@@ -588,13 +588,16 @@ object BeanSerializer {
    * The beans being serialized on the current thread, from the root to the innermost one, and the output limit of the
    * serialize call (see OutputLimit).
    */
-  private[serializer] final class Path {
+  private[mpjsons] final class Path {
+    // A buffer is removed while in use, including during callbacks into user converters.
+    var textBuffer: StringBuilder = _
+    var byteOutput: Utf8Output = _
     var depth: Int = 0
     var maxBytes: Int = Int.MaxValue
     val onPath: java.util.Set[AnyRef] = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap[AnyRef, java.lang.Boolean]())
   }
 
-  private[serializer] val currentPath: ThreadLocal[Path] = ThreadLocal.withInitial(() => new Path)
+  private[mpjsons] val currentPath: ThreadLocal[Path] = ThreadLocal.withInitial(() => new Path)
 
   private val optionType = typeOf[Option[_]]
 
